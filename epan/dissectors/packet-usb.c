@@ -4190,7 +4190,7 @@ dissect_msos10_compat_id_response(packet_info *pinfo, proto_tree *parent_tree,
         tvb_get_raw_bytes_as_string(tvb, offset + 2, buffer, 8);
 
         proto_tree* function_tree = proto_tree_add_subtree_format(
-                tree,
+                functions_tree,
                 tvb,
                 offset,
                 24,
