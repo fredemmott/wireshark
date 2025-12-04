@@ -292,6 +292,8 @@ static int hf_usb_PlatformCapabilityUUID;
 static int hf_usb_webusb_bcdVersion;
 static int hf_usb_webusb_bVendorCode;
 static int hf_usb_webusb_iLandingPage;
+static int hf_usb_msos10_qwSignature;
+static int hf_usb_msos10_bMS_VendorCode;
 static int hf_usb_msos20_dwWindowsVersion;
 static int hf_usb_msos20_wMSOSDescriptorSetTotalLength;
 static int hf_usb_msos20_bMS_VendorCode;
@@ -446,6 +448,7 @@ static dissector_table_t usb_control_dissector_table;
 static dissector_table_t usb_interrupt_dissector_table;
 static dissector_table_t usb_descriptor_dissector_table;
 
+static heur_dissector_list_t heur_setup_subdissector_list;
 static heur_dissector_list_t heur_bulk_subdissector_list;
 static heur_dissector_list_t heur_control_subdissector_list;
 static heur_dissector_list_t heur_interrupt_subdissector_list;
@@ -2450,6 +2453,45 @@ dissect_usb_device_descriptor(packet_info *pinfo, proto_tree *parent_tree,
     return offset;
 }
 
+
+/* An MS OS 1.0 descriptor string is a standard string descriptor index at arbitrary index 0xee.
+ * Format is L"MSFT100\0xXX\0" where `\0xXX` is chosen by the manufacturer to identify other MS OS Descriptor 1.0
+ * requests.
+ */
+static int try_dissect_msos10_string(
+    const urb_info_t* urb,
+    proto_tree *parent_tree,
+    tvbuff_t *tvb,
+    int offset,
+    const uint8_t len) {
+
+    if (urb->usb_trans_info->u.get_descriptor.usb_index != 0xEE) {
+        return 0;
+    }
+    if (len != 16) {
+        return 0;
+    }
+    if (!tvb_memeql(tvb, offset, "M\x00S\x00F\x00T\x001\x000\x000", 14)) {
+        return 0;
+    }
+
+    proto_tree *tree = proto_tree_add_subtree(parent_tree, tvb, offset, -1, ett_descriptor_device, NULL,
+                                              "MS OS 1.0 Descriptor String");
+
+    proto_tree_add_item(tree, hf_usb_msos10_qwSignature, tvb, offset, 14, ENC_UTF_16 | ENC_LITTLE_ENDIAN);
+    offset += 14;
+
+    proto_tree_add_item(tree, hf_usb_msos10_bMS_VendorCode, tvb, offset, 1, 0);
+    urb->conv->have_msos10_vendor_code = true;
+    urb->conv->msos_10_vendor_code = tvb_get_uint8(tvb, offset);
+
+    // One byte for `bMS_VendorCode`, one byte for bPad
+    offset += 2;
+
+    return offset;
+}
+
+
 /* 9.6.7 */
 static int
 dissect_usb_string_descriptor(packet_info *pinfo _U_, proto_tree *parent_tree,
@@ -2500,6 +2542,11 @@ dissect_usb_string_descriptor(packet_info *pinfo _U_, proto_tree *parent_tree,
         /* handle case of host requesting only substring */
         uint8_t len_str = MIN(len-2, usb_trans_info->setup.wLength -2);
         proto_tree_add_item(tree, hf_usb_bString, tvb, offset, len_str, ENC_UTF_16 | ENC_LITTLE_ENDIAN);
+
+        try_dissect_msos10_string(urb, tree, tvb, offset, len_str);
+
+        /* As the MS OS 1.0 Descriptor string is just a way to parse the string data, our behavior here
+         * doesn't change regardless of if try_dissect_msos10_string() succeeded or failed. */
         offset += len_str;
     }
 
@@ -4066,7 +4113,6 @@ is_usb_standard_setup_request(usb_trans_info_t *usb_trans_info)
 
     return true;
 }
-
 
 static int
 try_dissect_next_protocol(proto_tree *tree, tvbuff_t *next_tvb, packet_info *pinfo,
@@ -7147,6 +7193,14 @@ proto_register_usb(void)
             FT_UINT8, BASE_DEC, NULL, 0x0,
             "URL for landing page", HFILL }},
 
+        { &hf_usb_msos10_qwSignature,
+          { "qwSignature", "usb.msos10.qwSignature",
+            FT_STRING, BASE_NONE, NULL, 0x0,
+            NULL, HFILL } },
+        { &hf_usb_msos10_bMS_VendorCode,
+          { "bMS_VendorCode", "usb.msos10.bMS_VendorCode",
+            FT_UINT8, BASE_HEX, NULL, 0x0,
+            NULL, HFILL } },
         { &hf_usb_msos20_dwWindowsVersion,
           { "dwWindowsVersion", "usb.msos20.dwWindowsVersion",
             FT_UINT32, BASE_HEX, NULL, 0x0,
