@@ -3536,7 +3536,6 @@ static void try_dissect_msos10_setup_request(packet_info* pinfo, proto_tree *par
 
     proto_item* indexItem = proto_tree_add_item(tree, hf_usb_index, tvb, setup_offset + 4, 2, ENC_LITTLE_ENDIAN);
 
-
     proto_item_append_text(indexItem, " (%s)", kind);
 }
 
@@ -4162,7 +4161,8 @@ dissect_msos10_compat_id_response(packet_info *pinfo, proto_tree *parent_tree,
     offset += 4;
     proto_tree_add_item(tree, hf_usb_msos10_bcdVersion, tvb, offset, 2, ENC_LITTLE_ENDIAN);
     offset += 2;
-    proto_tree_add_item(tree, hf_usb_index, tvb, offset, 2, ENC_LITTLE_ENDIAN);
+    proto_item* index_item = proto_tree_add_item(tree, hf_usb_index, tvb, offset, 2, ENC_LITTLE_ENDIAN);
+    proto_item_append_text(index_item, " (Extended Compat ID)");
     offset += 2;
     const uint8_t count = tvb_get_uint8(tvb, offset);
     proto_tree_add_item(tree, hf_usb_msos10_bCount, tvb, offset, 1, ENC_NA);
