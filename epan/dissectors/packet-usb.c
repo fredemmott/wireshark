@@ -4172,7 +4172,7 @@ dissect_msos10_compat_id_response(packet_info *pinfo, proto_tree *parent_tree,
 
     length_remaining -= 16;
 
-    if (count == 0) {
+    if (count == 0 || length_remaining == 0) {
         return offset;
     }
 
@@ -4216,7 +4216,7 @@ dissect_msos10_setup_response(packet_info *pinfo, proto_tree *tree,
                                     urb_info_t *urb) {
     switch (urb->usb_trans_info->setup.wIndex) {
         case 0x04:
-            offset += dissect_msos10_compat_id_response(pinfo, tree, tvb, offset, urb);
+            offset = dissect_msos10_compat_id_response(pinfo, tree, tvb, offset, urb);
             break;
         default:
             break;
