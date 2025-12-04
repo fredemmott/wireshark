@@ -292,6 +292,7 @@ static int hf_usb_PlatformCapabilityUUID;
 static int hf_usb_webusb_bcdVersion;
 static int hf_usb_webusb_bVendorCode;
 static int hf_usb_webusb_iLandingPage;
+static int hf_usb_msos10_string_frame_number;
 static int hf_usb_msos10_qwSignature;
 static int hf_usb_msos10_bMS_VendorCode;
 static int hf_usb_msos20_dwWindowsVersion;
@@ -2459,6 +2460,7 @@ dissect_usb_device_descriptor(packet_info *pinfo, proto_tree *parent_tree,
  * requests.
  */
 static int try_dissect_msos10_string(
+    packet_info *pinfo,
     const urb_info_t* urb,
     proto_tree *parent_tree,
     tvbuff_t *tvb,
@@ -2482,8 +2484,8 @@ static int try_dissect_msos10_string(
     offset += 14;
 
     proto_tree_add_item(tree, hf_usb_msos10_bMS_VendorCode, tvb, offset, 1, 0);
-    urb->conv->have_msos10_vendor_code = true;
-    urb->conv->msos_10_vendor_code = tvb_get_uint8(tvb, offset);
+    urb->conv->msos10_string_frame_number = pinfo->num;
+    urb->conv->msos10_vendor_code = tvb_get_uint8(tvb, offset);
 
     // One byte for `bMS_VendorCode`, one byte for bPad
     offset += 2;
@@ -2494,7 +2496,7 @@ static int try_dissect_msos10_string(
 
 /* 9.6.7 */
 static int
-dissect_usb_string_descriptor(packet_info *pinfo _U_, proto_tree *parent_tree,
+dissect_usb_string_descriptor(packet_info *pinfo, proto_tree *parent_tree,
                               tvbuff_t *tvb, int offset,
                               urb_info_t *urb)
 {
@@ -2543,7 +2545,7 @@ dissect_usb_string_descriptor(packet_info *pinfo _U_, proto_tree *parent_tree,
         uint8_t len_str = MIN(len-2, usb_trans_info->setup.wLength -2);
         proto_tree_add_item(tree, hf_usb_bString, tvb, offset, len_str, ENC_UTF_16 | ENC_LITTLE_ENDIAN);
 
-        try_dissect_msos10_string(urb, tree, tvb, offset, len_str);
+        try_dissect_msos10_string(pinfo, urb, parent_tree, tvb, offset, len_str);
 
         /* As the MS OS 1.0 Descriptor string is just a way to parse the string data, our behavior here
          * doesn't change regardless of if try_dissect_msos10_string() succeeded or failed. */
@@ -3471,6 +3473,67 @@ dissect_usb_bos_descriptor(packet_info *pinfo, proto_tree *parent_tree,
     return offset;
 }
 
+static const char* is_msos10_setup_request(packet_info* pinfo, urb_info_t* urb) {
+    /* Can't be a MS OS 1.0 Descriptor request if we've not got the MS OS STRING (0xEE) yet */
+    if (!urb->conv) {
+        return NULL;
+    }
+    if (!urb->usb_trans_info) {
+        return NULL;
+    }
+    if (!urb->conv->msos10_string_frame_number) {
+        return NULL;
+    }
+    /* Vendor request */
+    if (urb->usb_trans_info->setup.requesttype != 0xC0) {
+        return NULL;
+    }
+    /* GET_MS_DESCRIPTOR */
+    if (urb->usb_trans_info->setup.request != urb->conv->msos10_vendor_code) {
+        return 0;
+    }
+
+    const char* kind = "Unknown";
+
+    switch (urb->usb_trans_info->setup.wIndex) {
+        case 0x04:
+            kind = "Extended Compat ID";
+            break;
+        case 0x05: // Extended properties
+            kind = "Extended Properties";
+            break;
+        default:
+            break;
+    }
+
+    col_clear(pinfo->cinfo, COL_INFO);
+    if (urb->is_request) {
+        col_add_fstr(pinfo->cinfo, COL_INFO, "GET MS DESCRIPTOR Request %s", kind);
+    } else {
+        col_add_fstr(pinfo->cinfo, COL_INFO, "GET MS DESCRIPTOR Response %s", kind);
+    }
+    return kind;
+}
+
+static void try_dissect_msos10_setup_request(packet_info* pinfo, proto_tree *parent_tree,
+                                         tvbuff_t *tvb, int setup_offset,
+                                         urb_info_t *urb) {
+    char* kind = is_msos10_setup_request(pinfo, urb);
+    if (!kind) {
+        return;
+    }
+
+    proto_tree* tree = proto_tree_add_subtree(parent_tree, tvb, setup_offset, -1, ett_descriptor_device, NULL, "MS OS 1.0 Descriptors");
+    proto_tree_add_uint(tree, hf_usb_msos10_string_frame_number, tvb, 0, 0, urb->conv->msos10_string_frame_number);
+    proto_item* request_item = proto_tree_add_item(tree, hf_usb_request_unknown_class, tvb, setup_offset + 1, 1, ENC_NA);
+    proto_item_append_text(request_item, " (bMS_VendorCode)");
+
+    proto_item* indexItem = proto_tree_add_item(tree, hf_usb_index, tvb, setup_offset + 4, 2, ENC_LITTLE_ENDIAN);
+
+
+    proto_item_append_text(indexItem, " (%s)", kind);
+}
+
 /* 9.4.3 */
 static int
 dissect_usb_setup_get_descriptor_request(packet_info *pinfo, proto_tree *tree,
@@ -3506,6 +3569,7 @@ dissect_usb_setup_get_descriptor_request(packet_info *pinfo, proto_tree *tree,
 
     return offset;
 }
+
 
 static int
 dissect_usb_setup_get_descriptor_response(packet_info *pinfo, proto_tree *tree,
@@ -4074,6 +4138,22 @@ dissect_usb_standard_setup_response(packet_info *pinfo, proto_tree *tree,
     return offset;
 }
 
+static int
+dissect_msos10_setup_response(packet_info *pinfo, proto_tree *tree,
+                                    tvbuff_t *tvb, int offset,
+                                    urb_info_t *urb) {
+    switch (urb->usb_trans_info->setup.wIndex) {
+        default: {
+            const uint8_t length_remaining = tvb_reported_length_remaining(tvb, offset);
+            if (length_remaining > 0) {
+                proto_tree_add_item(tree, hf_usb_control_response_generic, tvb, offset, length_remaining, ENC_NA);
+                return offset + length_remaining;
+            }
+        }
+    }
+    return offset;
+}
+
 
 static void
 usb_tap_queue_packet(packet_info *pinfo, uint8_t urb_type,
@@ -4356,6 +4436,8 @@ dissect_usb_setup_response(packet_info *pinfo, proto_tree *tree,
     if (urb) {
         if (urb->usb_trans_info && is_usb_standard_setup_request(urb->usb_trans_info)) {
             offset = dissect_usb_standard_setup_response(pinfo, parent, tvb, offset, urb);
+        } else if (is_msos10_setup_request(pinfo, urb)) {
+            offset = dissect_msos10_setup_response(pinfo, parent, tvb, offset, urb);
         }
         else {
             next_tvb = tvb_new_subset_remaining(tvb, offset);
@@ -4548,6 +4630,8 @@ dissect_usb_setup_request(packet_info *pinfo, proto_tree *tree,
 
     if (data_tvb)
         proto_tree_add_item(setup_tree, hf_usb_data_fragment, data_tvb, 0, -1, ENC_NA);
+
+    try_dissect_msos10_setup_request(pinfo, parent, tvb, setup_offset-1, urb);
 
     return offset;
 }
@@ -7197,10 +7281,17 @@ proto_register_usb(void)
           { "qwSignature", "usb.msos10.qwSignature",
             FT_STRING, BASE_NONE, NULL, 0x0,
             NULL, HFILL } },
+
         { &hf_usb_msos10_bMS_VendorCode,
           { "bMS_VendorCode", "usb.msos10.bMS_VendorCode",
             FT_UINT8, BASE_HEX, NULL, 0x0,
             NULL, HFILL } },
+
+        { &hf_usb_msos10_string_frame_number,
+          { "bMS_VendorCode defined in", "usb.msos10.string_frame_number",
+            FT_FRAMENUM, BASE_NONE, FRAMENUM_TYPE(FT_FRAMENUM_RESPONSE), 0,
+            "bMS_VendorCode varies by device, and is defined in a STRING", HFILL } },
+
         { &hf_usb_msos20_dwWindowsVersion,
           { "dwWindowsVersion", "usb.msos20.dwWindowsVersion",
             FT_UINT32, BASE_HEX, NULL, 0x0,

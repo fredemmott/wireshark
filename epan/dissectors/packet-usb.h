@@ -131,8 +131,8 @@ struct _usb_conv_info_t {
     uint8_t iSerialNumber;      /* Device    Descriptor - iSerialNumber (0 if no serial number available) */
     wmem_tree_t *transactions;
 
-    bool have_msos10_vendor_code; /* Any uint8_t is a valid MS OS 1.0 Descriptor vendor code, so we need to track presence */
-    uint8_t msos_10_vendor_code;
+    guint32 msos10_string_frame_number;
+    uint8_t msos10_vendor_code;
 
     void *class_data;           /* private class/id decode data */
     enum usb_conv_class_data_type class_data_type;
