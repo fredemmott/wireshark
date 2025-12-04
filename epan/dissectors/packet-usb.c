@@ -293,8 +293,14 @@ static int hf_usb_webusb_bcdVersion;
 static int hf_usb_webusb_bVendorCode;
 static int hf_usb_webusb_iLandingPage;
 static int hf_usb_msos10_string_frame_number;
-static int hf_usb_msos10_qwSignature;
+static int hf_usb_msos10_string_qwSignature;
 static int hf_usb_msos10_bMS_VendorCode;
+static int hf_usb_msos10_dwLength;
+static int hf_usb_msos10_bcdVersion;
+static int hf_usb_msos10_bCount;
+static int hf_usb_msos10_compat_bFirstInterfaceNumber;
+static int hf_usb_msos10_compat_compatibleID;
+static int hf_usb_msos10_compat_subCompatibleID;
 static int hf_usb_msos20_dwWindowsVersion;
 static int hf_usb_msos20_wMSOSDescriptorSetTotalLength;
 static int hf_usb_msos20_bMS_VendorCode;
@@ -2480,7 +2486,7 @@ static int try_dissect_msos10_string(
     proto_tree *tree = proto_tree_add_subtree(parent_tree, tvb, offset, -1, ett_descriptor_device, NULL,
                                               "MS OS 1.0 Descriptor String");
 
-    proto_tree_add_item(tree, hf_usb_msos10_qwSignature, tvb, offset, 14, ENC_UTF_16 | ENC_LITTLE_ENDIAN);
+    proto_tree_add_item(tree, hf_usb_msos10_string_qwSignature, tvb, offset, 14, ENC_UTF_16 | ENC_LITTLE_ENDIAN);
     offset += 14;
 
     proto_tree_add_item(tree, hf_usb_msos10_bMS_VendorCode, tvb, offset, 1, 0);
@@ -3518,7 +3524,7 @@ static const char* is_msos10_setup_request(packet_info* pinfo, urb_info_t* urb) 
 static void try_dissect_msos10_setup_request(packet_info* pinfo, proto_tree *parent_tree,
                                          tvbuff_t *tvb, int setup_offset,
                                          urb_info_t *urb) {
-    char* kind = is_msos10_setup_request(pinfo, urb);
+    const char* kind = is_msos10_setup_request(pinfo, urb);
     if (!kind) {
         return;
     }
@@ -4139,17 +4145,87 @@ dissect_usb_standard_setup_response(packet_info *pinfo, proto_tree *tree,
 }
 
 static int
+dissect_msos10_compat_id_response(packet_info *pinfo, proto_tree *parent_tree,
+                                    tvbuff_t *tvb, int offset,
+                                    urb_info_t *urb) {
+    uint8_t length_remaining = tvb_reported_length_remaining(tvb, offset);
+    if (length_remaining < 16) {
+        return offset;
+    }
+
+    const uint32_t length = tvb_get_uint32(tvb, offset, ENC_LITTLE_ENDIAN);
+    length_remaining = MIN(length_remaining, length);
+
+    proto_tree* tree = proto_tree_add_subtree(parent_tree, tvb, offset, -1, ett_usb_frame, NULL, "MS OS 1.0 Extended Compat ID");
+
+    proto_tree_add_item(tree, hf_usb_msos10_dwLength, tvb, offset, 4, ENC_LITTLE_ENDIAN);
+    offset += 4;
+    proto_tree_add_item(tree, hf_usb_msos10_bcdVersion, tvb, offset, 2, ENC_LITTLE_ENDIAN);
+    offset += 2;
+    proto_tree_add_item(tree, hf_usb_index, tvb, offset, 2, ENC_LITTLE_ENDIAN);
+    offset += 2;
+    const uint8_t count = tvb_get_uint8(tvb, offset);
+    proto_tree_add_item(tree, hf_usb_msos10_bCount, tvb, offset, 1, ENC_NA);
+    offset += 1;
+    /* RESERVED */
+    offset += 7;
+
+    length_remaining -= 16;
+
+    if (count == 0) {
+        return offset;
+    }
+
+    proto_tree* functions_tree = proto_tree_add_subtree_format(
+        tree,
+        tvb,
+        offset,
+        -1,
+        ett_usb_frame, NULL, "[Function]s (%u entries)", count);
+
+    for (int i = 0; i < count && length_remaining >= 24; ++i) {
+        length_remaining -= 24;
+
+        char buffer[8];
+        tvb_get_raw_bytes_as_string(tvb, offset + 2, buffer, 8);
+
+        proto_tree* function_tree = proto_tree_add_subtree_format(
+                tree,
+                tvb,
+                offset,
+                24,
+                ett_usb_frame, NULL, "[Function] #%u: '%.8s'", i, buffer);
+        proto_tree_add_item(function_tree, hf_usb_msos10_compat_bFirstInterfaceNumber, tvb, offset, 1, ENC_NA);
+        offset += 1;
+        /* RESERVED, should be 0x01 */
+        offset += 1;
+        proto_tree_add_item(function_tree, hf_usb_msos10_compat_compatibleID, tvb, offset, 8, ENC_ASCII);
+        offset += 8;
+        proto_tree_add_item(function_tree, hf_usb_msos10_compat_subCompatibleID, tvb, offset, 8, ENC_ASCII);
+        offset += 8;
+        /* RESERVED, should be nulls */
+        offset += 6;
+    }
+
+    return offset;
+}
+
+static int
 dissect_msos10_setup_response(packet_info *pinfo, proto_tree *tree,
                                     tvbuff_t *tvb, int offset,
                                     urb_info_t *urb) {
     switch (urb->usb_trans_info->setup.wIndex) {
-        default: {
-            const uint8_t length_remaining = tvb_reported_length_remaining(tvb, offset);
-            if (length_remaining > 0) {
-                proto_tree_add_item(tree, hf_usb_control_response_generic, tvb, offset, length_remaining, ENC_NA);
-                return offset + length_remaining;
-            }
-        }
+        case 0x04:
+            offset += dissect_msos10_compat_id_response(pinfo, tree, tvb, offset, urb);
+            break;
+        default:
+            break;
+    }
+
+    const uint8_t length_remaining = tvb_reported_length_remaining(tvb, offset);
+    if (length_remaining > 0) {
+        proto_tree_add_item(tree, hf_usb_control_response_generic, tvb, offset, length_remaining, ENC_NA);
+        offset += length_remaining;
     }
     return offset;
 }
@@ -7277,7 +7353,7 @@ proto_register_usb(void)
             FT_UINT8, BASE_DEC, NULL, 0x0,
             "URL for landing page", HFILL }},
 
-        { &hf_usb_msos10_qwSignature,
+        { &hf_usb_msos10_string_qwSignature,
           { "qwSignature", "usb.msos10.qwSignature",
             FT_STRING, BASE_NONE, NULL, 0x0,
             NULL, HFILL } },
@@ -7285,6 +7361,36 @@ proto_register_usb(void)
         { &hf_usb_msos10_bMS_VendorCode,
           { "bMS_VendorCode", "usb.msos10.bMS_VendorCode",
             FT_UINT8, BASE_HEX, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_dwLength,
+          { "dwLength", "usb.msos10.dwLength",
+            FT_UINT32, BASE_HEX, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_bcdVersion,
+          { "bcdVersion", "usb.msos10.bcdVersion",
+            FT_UINT16, BASE_HEX, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_bCount,
+          { "bCount", "usb.msos10.bCount",
+            FT_UINT8, BASE_DEC, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_compat_bFirstInterfaceNumber,
+          { "bFirstInterfaceNumber", "usb.msos10.compat.bFirstInterfaceNumber",
+            FT_UINT8, BASE_DEC, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_compat_compatibleID,
+          { "compatibleID", "usb.msos10.compat.compatibleID",
+            FT_STRINGZ, BASE_NONE, NULL, 0x0,
+            NULL, HFILL } },
+
+        { &hf_usb_msos10_compat_subCompatibleID,
+          { "subCompatibleID", "usb.msos10.compat.subCompatibleID",
+            FT_STRINGZ, BASE_NONE, NULL, 0x0,
             NULL, HFILL } },
 
         { &hf_usb_msos10_string_frame_number,
